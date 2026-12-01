@@ -295,6 +295,10 @@ export function LeadForm({
   const uid = useId();
   const [name, setName] = useState('');
   const [contact, setContact] = useState('');
+  // Email-mode plans (website, Starter + AI) collect a phone number too — for the portal lead
+  // record only, never a callback (that is phone mode). Optional, so a lead is never lost for
+  // leaving it blank.
+  const [phone, setPhone] = useState('');
   const [message, setMessage] = useState(initialMessage);
   // Never defaults to true. A pre-ticked box is not an affirmative act and is worth less as
   // evidence than the plain notice it would be replacing.
@@ -447,6 +451,10 @@ export function LeadForm({
         body: JSON.stringify({
           name,
           [mode]: contact,
+          // Email-mode plans (website, Starter + AI) also post a phone number, recorded on the
+          // lead for the portal only — never a callback. Phone mode already posts the number as
+          // `[mode]`, so this only adds a field in email mode.
+          ...(mode === 'email' && phone.trim() ? { phone: phone.trim() } : {}),
           ...((withMessage || messageRequired) && message.trim() ? { message } : {}),
           ...(consent ? { consent } : {}),
           ...(callConsent ? { callConsent } : {}),
@@ -651,6 +659,27 @@ export function LeadForm({
           {layout === 'stack' && disclosure && <div className="mt-2">{disclosure}</div>}
           {layout === 'stack' && callConsentBox && <div style={{ marginTop: 10 }}>{callConsentBox}</div>}
         </div>
+
+        {/* Email-mode plans (website, Starter + AI) also take a phone number, recorded on the lead
+            for the portal only — optional, with no callback or consent attached. Phone mode already
+            collects the number as the contact field above, so this renders only in email mode. */}
+        {mode === 'email' && (
+          <div className={layout === 'row' ? 'flex-1' : ''}>
+            <label htmlFor={`${uid}-phone`} className={labelCls}>
+              Phone number <span className="font-semibold opacity-70">(optional)</span>
+            </label>
+            <input
+              id={`${uid}-phone`}
+              name="phone"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className={field}
+            />
+          </div>
+        )}
 
         {!messageRequired && submitButton}
       </div>
