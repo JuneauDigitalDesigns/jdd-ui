@@ -163,3 +163,43 @@ export interface LeadConsent {
   textVersion: string;
   capturedAt: string;
 }
+
+/* ─── consent to a text-back ───────────────────────────────────────────────────
+ * The "Text me back" tab (v1.12.0, Xander, 2026-12-03). Its own box and its own record, like the
+ * call: a ticked box is an affirmative act, and the first text goes out automatically from the
+ * client's own number, so it needs more than the notice under the phone field. That notice and
+ * its hash are untouched and still post with every phone-mode submission.
+ * ─────────────────────────────────────────────────────────────────────────────── */
+
+export const LEAD_TEXT_CONSENT_VERSION = 'lead-text-consent-v1';
+
+/**
+ * Approved word for word by Xander with the text-back plan on 2026-12-03, naming the client's
+ * business. A lawyer has not reviewed it. Same rule as the others: a wording change means a new
+ * version and a new @jdd/ui tag.
+ *
+ * Two standalone copies are keyed by this version and must gain any new row: jdd-ops
+ * lib/site-routes/contact.route.ts (TEXT_CONSENT_WORDING, which re-derives the hash before it asks
+ * for a text) and the agency's app/lib/text-back.ts (which checks it again before sending).
+ */
+export const LEAD_TEXT_CONSENT_TEMPLATE =
+  'I agree that {business} may text me at the number I entered, about this request. ' +
+  'The first text is sent automatically. Message and data rates may apply. Message frequency varies. ' +
+  "Reply STOP to opt out, HELP for help. I don't have to agree in order to buy anything.";
+
+/** The exact words on screen for one business. Same fallback and replacer rule as the call box. */
+export function leadTextConsentText(businessName: string): string {
+  const name = canonicalizeConsentText(businessName) || 'this business';
+  return canonicalizeConsentText(LEAD_TEXT_CONSENT_TEMPLATE.replace('{business}', () => name));
+}
+
+/** Proof of the tick, posted as `textConsent`. Never posted together with `callConsent`. */
+export interface LeadTextConsent {
+  basis: 'web-form-checkbox';
+  textHash: string;
+  textVersion: string;
+  /** Client clock, for diagnostics. The agency stamps the authoritative time. */
+  capturedAt: string;
+  /** Origin and path only. */
+  pageUrl: string;
+}
