@@ -61,6 +61,15 @@
 // that can't run (v1.6.0: a host not on the widget, a blocked script) posts
 // `turnstileStatus: 'error'`, and the lead is kept without a call.
 //
+// TEXT ME BACK (v1.12.0)
+// Xander, 2026-12-03: on Growth and Enterprise, two tabs at the top of the form, "Call me back"
+// and "Text me back". The Text tab has its own required box (lead-text-consent-v1) and posts
+// `contactMethod: 'text'` with `textConsent`, never `callConsent`. It is drawn only when the site
+// was built with NEXT_PUBLIC_LEAD_TEXTBACK=on, which the console sets once the client's own A2P
+// campaign is verified. That flag only draws the tab: /api/contact and the agency check the human
+// check, the box, the campaign and the sender again before any text goes, and a refused text
+// keeps the lead and offers the message box, like a call that couldn't go out.
+//
 // STARTER SAYS WHAT THEY NEED (v1.8.0)
 // Xander, 2026-11-20: "starter leads land in the portal with no information at all". An email-mode
 // form (Starter's) always has the message box, required, above a "Send" button, whatever
@@ -72,6 +81,9 @@
 import { useId, useState, type ReactNode } from 'react';
 import {
   LEAD_CALL_CONSENT_VERSION,
+  LEAD_TEXT_CONSENT_VERSION,
+  leadTextConsentText,
+  type LeadTextConsent,
   LEAD_SMS_CONSENT_TEXT,
   LEAD_SMS_CONSENT_VERSION,
   hashLeadCallConsentText,
@@ -100,12 +112,21 @@ export function requiresMessage(mode: LeadMode): boolean {
   return mode === 'email';
 }
 
-// This package has no Node types, and needs only the one variable Next inlines.
-declare const process: { env: { NEXT_PUBLIC_BRAND_NAME?: string } };
+/** The Text-back words, approved word for word with the plan (Xander, 2026-12-03). */
+export const TEXT_BACK_TAB_CALL = 'Call me back';
+export const TEXT_BACK_TAB_TEXT = 'Text me back';
+export const TEXT_BACK_SUBMIT_LABEL = 'Text me';
+export const TEXT_BACK_CONSENT_REQUIRED = 'Please tick this box so we can text you back.';
+export const TEXT_BACK_DONE = "We've just sent you a text. Reply to it with any details.";
+export const TEXT_BACK_FALLBACK_HEADING = "We couldn't send that text.";
+
+// This package has no Node types, and needs only the variables Next inlines.
+declare const process: { env: { NEXT_PUBLIC_BRAND_NAME?: string; NEXT_PUBLIC_LEAD_TEXTBACK?: string } };
 
 export type LeadMode = 'phone' | 'email';
 export type LeadConsentMode = 'notice' | 'checkbox';
 type Status = 'idle' | 'loading' | 'done' | 'error' | 'fallback' | 'fallback-done';
+export type LeadChannel = 'call' | 'text';
 
 /** Loose on purpose. The server normalises and is the real authority; this only catches
  *  obvious typos before a round trip. Rejecting valid-but-unusual input here would cost
@@ -242,6 +263,47 @@ export async function captureLeadCallConsent(
 }
 
 /**
+ * Whether this form offers the "Text me back" tab: a phone-mode form (Growth and Enterprise) on a
+ * site built with NEXT_PUBLIC_LEAD_TEXTBACK=on. Anything else is exactly the form as it was.
+ *
+ * Written out in full because Next inlines this exact expression at build.
+ */
+export function textBackOffered(mode: LeadMode): boolean {
+  return mode === 'phone' && process.env.NEXT_PUBLIC_LEAD_TEXTBACK?.trim() === 'on';
+}
+
+/** The text-consent record for one submission, or null unless the box was ticked. */
+export async function captureLeadTextConsent(
+  ticked: boolean,
+  text: string,
+): Promise<LeadTextConsent | null> {
+  if (!ticked) return null;
+  try {
+    const loc = globalThis.location;
+    return {
+      basis: 'web-form-checkbox',
+      textHash: await hashLeadCallConsentText(text),
+      textVersion: LEAD_TEXT_CONSENT_VERSION,
+      capturedAt: new Date().toISOString(),
+      pageUrl: loc ? `${loc.origin}${loc.pathname}` : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** What /api/contact said about a text-back: sent, or held with the lead to attach a message to. */
+export function textBackResult(response: unknown): { sent: true } | { sent: false; leadId: string | null } | null {
+  if (!response || typeof response !== 'object') return null;
+  const { textBack, followUpId } = response as { textBack?: unknown; followUpId?: unknown };
+  if (textBack === 'sent') return { sent: true };
+  if (textBack === 'unavailable') {
+    return { sent: false, leadId: typeof followUpId === 'string' && followUpId ? followUpId : null };
+  }
+  return null;
+}
+
+/**
  * The lead to attach a message to when /api/contact says the AI call didn't go out, else null.
  *
  * Only a phone-mode form promised a call. A site on an older route sends neither field, and
@@ -304,7 +366,13 @@ export function LeadForm({
   // evidence than the plain notice it would be replacing.
   const [consentChecked, setConsentChecked] = useState(false);
   const [callConsentChecked, setCallConsentChecked] = useState(false);
+  const [textConsentChecked, setTextConsentChecked] = useState(false);
+  const offersText = textBackOffered(mode);
+  const [channelChoice, setChannel] = useState<LeadChannel>('call');
+  // Only a form that offers the tab can be on it, whatever the state says.
+  const channel: LeadChannel = offersText ? channelChoice : 'call';
   const [fallbackLeadId, setFallbackLeadId] = useState<string | null>(null);
+  const [textSent, setTextSent] = useState(false);
   const [fallbackMessage, setFallbackMessage] = useState('');
   const [fallbackSend, setFallbackSend] = useState<'idle' | 'sending' | 'error'>('idle');
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -322,15 +390,21 @@ export function LeadForm({
   const consentValid = !(showsDisclosure && consentMode === 'checkbox') || consentChecked;
   const disclosureId = consentElementId(uid);
 
-  const needsCallConsent = showsCallConsent(mode);
+  const needsCallConsent = showsCallConsent(mode) && channel === 'call';
   const callConsentValid = !needsCallConsent || callConsentChecked;
   const callConsentId = `${uid}-call-consent`;
   const callConsentText = leadCallConsentText(callConsentBusinessName());
+
+  const needsTextConsent = channel === 'text';
+  const textConsentValid = !needsTextConsent || textConsentChecked;
+  const textConsentId = `${uid}-text-consent`;
+  const textConsentText = leadTextConsentText(callConsentBusinessName());
 
   const showNameErr = touched.name && !nameValid;
   const showContactErr = touched.contact && !contactValid;
   const showConsentErr = touched.consent && !consentValid;
   const showCallConsentErr = touched.callConsent && !callConsentValid;
+  const showTextConsentErr = touched.textConsent && !textConsentValid;
 
   // v1.8.0: Starter's box is required and sits above the button; Growth's stays optional, after it.
   const messageRequired = requiresMessage(mode);
@@ -432,10 +506,105 @@ export function LeadForm({
     </div>
   );
 
+  const textConsentBox = !needsTextConsent ? null : (
+    <div>
+      <label
+        htmlFor={textConsentId}
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: 10,
+          fontSize: 13.5,
+          lineHeight: 1.375,
+          color: inkColor,
+        }}
+      >
+        <input
+          id={textConsentId}
+          name="textConsent"
+          type="checkbox"
+          required
+          checked={textConsentChecked}
+          onChange={(e) => setTextConsentChecked(e.target.checked)}
+          onBlur={() => setTouched((t) => ({ ...t, textConsent: true }))}
+          aria-invalid={showTextConsentErr || undefined}
+          aria-describedby={showTextConsentErr ? `${textConsentId}-err` : undefined}
+          style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0, accentColor: 'var(--accent)' }}
+        />
+        <span>{textConsentText}</span>
+      </label>
+      {showTextConsentErr && (
+        <span id={`${textConsentId}-err`} style={errStyle}>
+          {TEXT_BACK_CONSENT_REQUIRED}
+        </span>
+      )}
+    </div>
+  );
+  // The call box or the text box, whichever tab is open. Never both.
+  const channelConsentBox = callConsentBox ?? textConsentBox;
+
+  // The two tabs. Inline styles for the same reason as the boxes: a client site's Tailwind never
+  // scans this package. Colours are the palette's tokens, so every Studio palette recolours them.
+  const tabIds = { call: `${uid}-tab-call`, text: `${uid}-tab-text` } as const;
+  const panelId = `${uid}-tabpanel`;
+  const tabs = !offersText ? null : (
+    <div
+      role="tablist"
+      aria-label="How should we get back to you?"
+      style={{
+        display: 'flex',
+        gap: 4,
+        padding: 4,
+        marginBottom: 14,
+        borderRadius: 10,
+        border: `1px solid ${dark ? 'rgba(255,255,255,0.25)' : 'var(--rule)'}`,
+        background: dark ? 'rgba(255,255,255,0.06)' : 'var(--bg)',
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const next: LeadChannel = channel === 'call' ? 'text' : 'call';
+        setChannel(next);
+        const el = (e.currentTarget.ownerDocument ?? document).getElementById(tabIds[next]);
+        el?.focus();
+      }}
+    >
+      {(['call', 'text'] as const).map((c) => {
+        const selected = channel === c;
+        return (
+          <button
+            key={c}
+            id={tabIds[c]}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            aria-controls={panelId}
+            tabIndex={selected ? 0 : -1}
+            onClick={() => setChannel(c)}
+            style={{
+              flex: 1,
+              padding: '10px 14px',
+              borderRadius: 7,
+              border: 0,
+              fontSize: 15,
+              fontWeight: 800,
+              lineHeight: 1.2,
+              cursor: 'pointer',
+              background: selected ? 'var(--accent)' : 'transparent',
+              color: selected ? 'var(--accent-fg)' : inkColor,
+            }}
+          >
+            {c === 'call' ? TEXT_BACK_TAB_CALL : TEXT_BACK_TAB_TEXT}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    setTouched({ name: true, contact: true, consent: true, callConsent: true, message: true });
-    if (!nameValid || !contactValid || !consentValid || !callConsentValid || !messageValid) return;
+    setTouched({ name: true, contact: true, consent: true, callConsent: true, textConsent: true, message: true });
+    if (!nameValid || !contactValid || !consentValid || !callConsentValid || !textConsentValid || !messageValid) return;
     setStatus('loading');
     setErrorText(LEAD_FORM_FAILED);
     try {
@@ -444,6 +613,10 @@ export function LeadForm({
       const callConsent = await captureLeadCallConsent(
         needsCallConsent && callConsentChecked,
         callConsentText,
+      );
+      const textConsent = await captureLeadTextConsent(
+        needsTextConsent && textConsentChecked,
+        textConsentText,
       );
       const res = await fetch('/api/contact', {
         method: 'POST',
@@ -458,6 +631,8 @@ export function LeadForm({
           ...((withMessage || messageRequired) && message.trim() ? { message } : {}),
           ...(consent ? { consent } : {}),
           ...(callConsent ? { callConsent } : {}),
+          ...(channel === 'text' ? { contactMethod: 'text' } : {}),
+          ...(textConsent ? { textConsent } : {}),
           ...(turnstileToken ? { turnstileToken } : {}),
           // The check couldn't run here. Said, not hidden, so the lead is kept rather than refused.
           ...(!turnstileToken && widgetError ? { turnstileStatus: 'error' } : {}),
@@ -471,7 +646,21 @@ export function LeadForm({
         setStatus('error');
         return;
       }
-      const leadId = callbackFallbackId(mode, await res.json().catch(() => null));
+      const body = await res.json().catch(() => null);
+      if (channel === 'text') {
+        // A text that didn't go out is the same as a call that didn't: the lead is in, so offer the
+        // box. A route that doesn't know text-backs answers neither way and gets the plain thanks.
+        const result = textBackResult(body);
+        if (result && !result.sent && result.leadId) {
+          setFallbackLeadId(result.leadId);
+          setStatus('fallback');
+        } else {
+          setTextSent(Boolean(result?.sent));
+          setStatus('done');
+        }
+        return;
+      }
+      const leadId = callbackFallbackId(mode, body);
       if (leadId) {
         setFallbackLeadId(leadId);
         setStatus('fallback');
@@ -513,9 +702,13 @@ export function LeadForm({
         <p className={`mt-1.5 text-[15px] ${dark ? 'text-onInkSoft' : 'text-inkSoft'}`}>
           {status === 'fallback-done'
             ? "Your message is with our team. We'll get back to you soon."
-            : mode === 'phone'
-              ? 'Expect a call shortly. If it is urgent, calling us is still fastest.'
-              : 'We have your details and will reply by email shortly.'}
+            : channel === 'text'
+              ? textSent
+                ? TEXT_BACK_DONE
+                : "Your message is with our team. We'll get back to you soon."
+              : mode === 'phone'
+                ? 'Expect a call shortly. If it is urgent, calling us is still fastest.'
+                : 'We have your details and will reply by email shortly.'}
         </p>
       </div>
     );
@@ -536,7 +729,7 @@ export function LeadForm({
         }}
       >
         <p role="status" style={{ fontSize: 18, fontWeight: 800 }}>
-          We couldn&apos;t place that call.
+          {channel === 'text' ? TEXT_BACK_FALLBACK_HEADING : <>We couldn&apos;t place that call.</>}
         </p>
         <p style={{ marginTop: 6, fontSize: 15 }}>
           We have your name and number. Add a message below and it will go straight to our team.
@@ -600,12 +793,18 @@ export function LeadForm({
       // v1.10.0 (Xander, 2026-11-26): in the row the button is wider, on every plan.
       className={`shrink-0 rounded-lg border-2 border-transparent bg-accent px-6 py-3 text-[17px] font-extrabold leading-6 text-accentFg transition-[filter] hover:brightness-105 disabled:opacity-60 ${layout === 'row' ? 'sm:min-w-[200px]' : ''}`}
     >
-      {status === 'loading' ? 'Sending…' : messageRequired ? STARTER_SUBMIT_LABEL : submitLabel}
+      {status === 'loading'
+        ? 'Sending…'
+        : messageRequired
+          ? STARTER_SUBMIT_LABEL
+          : channel === 'text'
+            ? TEXT_BACK_SUBMIT_LABEL
+            : submitLabel}
     </button>
   );
 
-  return (
-    <form onSubmit={submit} noValidate className={className}>
+  const fields = (
+    <>
       {/* The row lines the button up with the INPUTS (Xander, 2026-11-19): every item meets at
           its bottom edge, and the button and inputs share one 52px box. It used to sit at a
           guessed sm:mt-[26px], which client sites never generated and which a taller label broke. */}
@@ -657,7 +856,7 @@ export function LeadForm({
               the row's height with it — there it renders full-width below the row instead,
               which is still immediately below the phone field it describes. */}
           {layout === 'stack' && disclosure && <div className="mt-2">{disclosure}</div>}
-          {layout === 'stack' && callConsentBox && <div style={{ marginTop: 10 }}>{callConsentBox}</div>}
+          {layout === 'stack' && channelConsentBox && <div style={{ marginTop: 10 }}>{channelConsentBox}</div>}
         </div>
 
         {/* Email-mode plans (website, Starter + AI) also take a phone number, recorded on the lead
@@ -696,7 +895,7 @@ export function LeadForm({
         </div>
       )}
       {layout === 'row' && disclosure && <div className="mt-2.5">{disclosure}</div>}
-      {layout === 'row' && callConsentBox && <div style={{ marginTop: 10 }}>{callConsentBox}</div>}
+      {layout === 'row' && channelConsentBox && <div style={{ marginTop: 10 }}>{channelConsentBox}</div>}
 
       {messageRequired && (
         <>
@@ -765,6 +964,19 @@ export function LeadForm({
         <p role="alert" className={`mt-3 text-[15px] font-semibold ${dark ? 'text-red-200' : 'text-urgent'}`}>
           {errorText}
         </p>
+      )}
+    </>
+  );
+
+  return (
+    <form onSubmit={submit} noValidate className={className}>
+      {tabs}
+      {offersText ? (
+        <div id={panelId} role="tabpanel" aria-labelledby={tabIds[channel]}>
+          {fields}
+        </div>
+      ) : (
+        fields
       )}
     </form>
   );
